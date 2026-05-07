@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { NumberInputField } from "@/src/components/NumberInputField";
 import { SectionCard } from "@/src/components/SectionCard";
+import { WatchlistManager } from "@/src/components/WatchlistManager";
 import { DEFAULT_ASSET_GOAL_SETTINGS } from "@/src/lib/goalCalculator";
 import { defaultBrokerTaxProfiles, defaultTaxPolicy } from "@/src/lib/taxPolicy";
 import { readStorageValue, STORAGE_KEYS, writeStorageValue } from "@/src/lib/storage";
@@ -68,6 +69,8 @@ export function SettingsScreen({ goalSettings, onSaveGoal }: SettingsScreenProps
   return (
     <div className="space-y-3">
       {savedMessage && <div className="rounded-2xl bg-emerald-500/10 px-4 py-3 text-sm font-semibold text-emerald-200">{savedMessage}</div>}
+
+      <WatchlistManager />
 
       <SectionCard title="목표자산 설정">
         <div className="grid gap-3">

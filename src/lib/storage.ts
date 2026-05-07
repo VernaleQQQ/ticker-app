@@ -1,4 +1,4 @@
-import type { AlertLog, AlertRule, DividendHolding, WatchlistItem } from "@/src/types/finance";
+import type { AlertLog, AlertRule, DividendHolding, MarketRegion, WatchlistItem } from "@/src/types/finance";
 
 export const STORAGE_KEYS = {
   assetGoalSettings: "asset_goal_settings_v1",
@@ -72,14 +72,28 @@ function readParsedStorage(key: string): unknown {
 }
 
 export const defaultWatchlist: WatchlistItem[] = [
-  { ticker: "QQQM", displayName: "Invesco NASDAQ 100 ETF", enabled: true, targetType: "core" },
-  { ticker: "SCHD", displayName: "Schwab US Dividend Equity ETF", enabled: true, targetType: "core" },
+  { ticker: "QQQM", displayName: "Invesco NASDAQ 100 ETF", enabled: true, targetType: "core", market: "US" },
+  { ticker: "SCHD", displayName: "Schwab US Dividend Equity ETF", enabled: true, targetType: "core", market: "US" },
 ];
 
 export const defaultAlertRules: AlertRule[] = [
-  { ticker: "QQQM", enabled: true, levels: [-5, -10, -12, -15, -20], highLevels: [3, 1, 0], lastTriggered: {} },
-  { ticker: "SCHD", enabled: true, levels: [-5, -10, -15, -20], highLevels: [3, 1, 0], lastTriggered: {} },
+  {
+    ticker: "QQQM",
+    enabled: true,
+    drawdownLevels: [-5, -10, -12, -15, -20],
+    nearHighLevels: [0, 1, 3],
+    lastTriggered: { drawdown: {}, nearHigh: {} },
+  },
+  {
+    ticker: "SCHD",
+    enabled: true,
+    drawdownLevels: [-5, -10, -15, -20],
+    nearHighLevels: [0, 1, 3],
+    lastTriggered: { drawdown: {}, nearHigh: {} },
+  },
 ];
+
+const MARKET_REGIONS: MarketRegion[] = ["US", "KR", "JP", "CN", "HK", "EU", "CRYPTO"];
 
 export function normalizeWatchlistItem(value: unknown): WatchlistItem | null {
   if (!isPlainObject(value)) return null;
@@ -91,12 +105,14 @@ export function normalizeWatchlistItem(value: unknown): WatchlistItem | null {
     value.targetType === "leveraged" || value.targetType === "watch" || value.targetType === "core"
       ? value.targetType
       : "watch";
+  const market = MARKET_REGIONS.includes(value.market as MarketRegion) ? (value.market as MarketRegion) : "US";
 
   return {
     ticker,
     displayName: String(value.displayName || ticker),
     enabled: typeof value.enabled === "boolean" ? value.enabled : Boolean(value.enabled ?? true),
     targetType,
+    market,
   };
 }
 
@@ -138,6 +154,22 @@ function normalizeLastTriggered(value: unknown): Record<string, string> {
   );
 }
 
+function normalizeNestedLastTriggered(value: unknown): AlertRule["lastTriggered"] {
+  if (!isPlainObject(value)) return { drawdown: {}, nearHigh: {} };
+
+  if ("drawdown" in value || "nearHigh" in value) {
+    return {
+      drawdown: normalizeLastTriggered(value.drawdown),
+      nearHigh: normalizeLastTriggered(value.nearHigh),
+    };
+  }
+
+  return {
+    drawdown: normalizeLastTriggered(value),
+    nearHigh: {},
+  };
+}
+
 export function normalizeAlertRule(value: unknown): AlertRule | null {
   if (!isPlainObject(value)) return null;
 
@@ -147,9 +179,9 @@ export function normalizeAlertRule(value: unknown): AlertRule | null {
   return {
     ticker,
     enabled: typeof value.enabled === "boolean" ? value.enabled : Boolean(value.enabled ?? true),
-    levels: normalizeAlertLevels(value.levels),
-    highLevels: normalizeHighAlertLevels(value.highLevels),
-    lastTriggered: normalizeLastTriggered(value.lastTriggered),
+    drawdownLevels: normalizeAlertLevels(value.drawdownLevels ?? value.levels),
+    nearHighLevels: normalizeHighAlertLevels(value.nearHighLevels ?? value.highLevels),
+    lastTriggered: normalizeNestedLastTriggered(value.lastTriggered),
   };
 }
 
@@ -161,14 +193,19 @@ export function loadWatchlist(): WatchlistItem[] {
     .map((item) => normalizeWatchlistItem(item))
     .filter((item): item is WatchlistItem => Boolean(item));
 
-  return items.length > 0 ? items : defaultWatchlist;
+  const deduped = items.filter((item, index, array) => array.findIndex((candidate) => candidate.ticker === item.ticker) === index);
+
+  return deduped.length > 0 ? deduped : defaultWatchlist;
 }
 
 export function saveWatchlist(items: WatchlistItem[]) {
   if (typeof window === "undefined") return;
-  const safeItems = Array.isArray(items)
+  const normalizedItems = Array.isArray(items)
     ? items.map((item) => normalizeWatchlistItem(item)).filter((item): item is WatchlistItem => Boolean(item))
     : defaultWatchlist;
+  const safeItems = normalizedItems.filter(
+    (item, index, array) => array.findIndex((candidate) => candidate.ticker === item.ticker) === index
+  );
   window.localStorage.setItem(STORAGE_KEYS.watchlist, JSON.stringify(safeItems.length > 0 ? safeItems : defaultWatchlist));
 }
 
@@ -197,9 +234,9 @@ export function getAlertRuleForTicker(ticker: string): AlertRule {
     loadAlertRules().find((rule) => rule.ticker === normalizedTicker) ?? {
       ticker: normalizedTicker,
       enabled: true,
-      levels: [],
-      highLevels: [],
-      lastTriggered: {},
+      drawdownLevels: [],
+      nearHighLevels: [],
+      lastTriggered: { drawdown: {}, nearHigh: {} },
     }
   );
 }
@@ -216,7 +253,7 @@ export function upsertAlertRule(rule: AlertRule) {
   saveAlertRules(nextRules);
 }
 
-export function addAlertLevel(
+export function addDrawdownLevelFromPositiveInput(
   currentLevels: number[],
   inputValue: string
 ): {
@@ -224,21 +261,23 @@ export function addAlertLevel(
   error: string | null;
 } {
   const safeLevels = Array.isArray(currentLevels) ? currentLevels : [];
-  const level = Number(inputValue);
+  const rawLevel = Number(inputValue);
+  const level = Math.abs(rawLevel);
+  const storedLevel = -Number(level.toFixed(2));
 
-  if (!Number.isFinite(level)) {
+  if (!Number.isFinite(rawLevel)) {
     return { levels: safeLevels, error: "숫자만 입력할 수 있습니다." };
   }
 
-  if (level >= 0) {
-    return { levels: safeLevels, error: "전고점 대비 하락률은 음수로 입력해주세요. 예: -10" };
+  if (level <= 0) {
+    return { levels: safeLevels, error: "하락 알림은 0보다 큰 숫자를 입력해주세요. 예: 10" };
   }
 
-  if (level < -100) {
-    return { levels: safeLevels, error: "-100%보다 작은 값은 입력할 수 없습니다." };
+  if (level > 100) {
+    return { levels: safeLevels, error: "100%를 초과한 값은 입력할 수 없습니다." };
   }
 
-  if (safeLevels.includes(level)) {
+  if (safeLevels.includes(storedLevel)) {
     return { levels: safeLevels, error: "이미 추가된 알림 기준입니다." };
   }
 
@@ -247,12 +286,12 @@ export function addAlertLevel(
   }
 
   return {
-    levels: [...safeLevels, Number(level.toFixed(2))].sort((a, b) => b - a),
+    levels: [...safeLevels, storedLevel].sort((a, b) => b - a),
     error: null,
   };
 }
 
-export function addHighAlertLevel(
+export function addNearHighLevelFromInput(
   currentLevels: number[],
   inputValue: string
 ): {
@@ -283,10 +322,13 @@ export function addHighAlertLevel(
   }
 
   return {
-    levels: [...safeLevels, Number(level.toFixed(2))].sort((a, b) => a - b),
+    levels: [...safeLevels, Number(level.toFixed(2))].sort((a, b) => b - a),
     error: null,
   };
 }
+
+export const addAlertLevel = addDrawdownLevelFromPositiveInput;
+export const addHighAlertLevel = addNearHighLevelFromInput;
 
 function normalizeAlertLog(value: unknown): AlertLog | null {
   if (!isPlainObject(value)) return null;

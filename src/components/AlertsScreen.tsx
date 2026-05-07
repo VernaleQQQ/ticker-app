@@ -5,12 +5,12 @@ import { Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { SectionCard } from "@/src/components/SectionCard";
-import { checkDrawdownAlerts } from "@/src/lib/alertEngine";
+import { checkDrawdownAlerts, checkNearHighAlerts } from "@/src/lib/alertEngine";
 import { formatPercent, formatUSD } from "@/src/lib/formatters";
 import {
-  addAlertLevel,
   addAlertLog,
-  addHighAlertLevel,
+  addDrawdownLevelFromPositiveInput,
+  addNearHighLevelFromInput,
   loadAlertRules,
   loadWatchlist,
   saveAlertRules,
@@ -40,9 +40,9 @@ function getDefaultRule(ticker: string): AlertRule {
   return {
     ticker,
     enabled: true,
-    levels: [],
-    highLevels: [],
-    lastTriggered: {},
+    drawdownLevels: [],
+    nearHighLevels: [],
+    lastTriggered: { drawdown: {}, nearHigh: {} },
   };
 }
 
@@ -51,7 +51,7 @@ export function AlertsScreen({ summaries }: AlertsScreenProps) {
   const [alertRules, setAlertRules] = useState<AlertRule[]>([]);
   const [selectedTicker, setSelectedTicker] = useState("QQQM");
   const [drawdownInput, setDrawdownInput] = useState("");
-  const [highInput, setHighInput] = useState("");
+  const [nearHighInput, setNearHighInput] = useState("");
   const [message, setMessage] = useState("");
   const [permissionLabel, setPermissionLabel] = useState("대기 중");
 
@@ -59,8 +59,7 @@ export function AlertsScreen({ summaries }: AlertsScreenProps) {
     const timeout = window.setTimeout(() => {
       const loadedWatchlist = loadWatchlist();
       const loadedRules = loadAlertRules();
-      const safeWatchlist = Array.isArray(loadedWatchlist) ? loadedWatchlist : [];
-      const enabledItems = safeWatchlist.filter((item) => item.enabled);
+      const enabledItems = (Array.isArray(loadedWatchlist) ? loadedWatchlist : []).filter((item) => item.enabled);
 
       setWatchlist(enabledItems);
       setAlertRules(Array.isArray(loadedRules) ? loadedRules : []);
@@ -87,14 +86,14 @@ export function AlertsScreen({ summaries }: AlertsScreenProps) {
   );
   const summary = summaries[selectedTicker];
   const drawdownLevels = useMemo(
-    () => (Array.isArray(selectedRule.levels) ? selectedRule.levels : []),
-    [selectedRule.levels]
+    () => (Array.isArray(selectedRule.drawdownLevels) ? selectedRule.drawdownLevels : []),
+    [selectedRule.drawdownLevels]
   );
-  const highLevels = useMemo(
-    () => (Array.isArray(selectedRule.highLevels) ? selectedRule.highLevels : []),
-    [selectedRule.highLevels]
+  const nearHighLevels = useMemo(
+    () => (Array.isArray(selectedRule.nearHighLevels) ? selectedRule.nearHighLevels : []),
+    [selectedRule.nearHighLevels]
   );
-  const highDistancePercent =
+  const nearHighPercent =
     summary?.ath && summary.ath > 0 && Number.isFinite(summary.current)
       ? Math.max(((summary.ath - summary.current) / summary.ath) * 100, 0)
       : Math.max(Math.abs(summary?.drawdown ?? 0), 0);
@@ -104,18 +103,24 @@ export function AlertsScreen({ summaries }: AlertsScreenProps) {
     if (Notification.permission !== "granted") return;
     if (!summary) return;
 
-    const result = checkDrawdownAlerts({
+    const drawdownResult = checkDrawdownAlerts({
       ticker: selectedTicker,
       athDrawdownPercent: Number(summary.drawdown || 0),
       rule: selectedRule,
     });
+    const nearHighResult = checkNearHighAlerts({
+      ticker: selectedTicker,
+      nearHighPercent,
+      rule: drawdownResult.rule,
+    });
+    const result = nearHighResult.triggered ? nearHighResult : drawdownResult;
 
     if (!result.triggered) return;
 
-    new Notification(`${selectedTicker} 하락률 알림`, { body: result.triggered.message });
+    new Notification(`${selectedTicker} 알림`, { body: result.triggered.message });
     upsertAlertRule(result.rule);
     addAlertLog({
-      id: `${selectedTicker}-${result.triggered.level}-${Date.now()}`,
+      id: `${selectedTicker}-${result.triggered.type}-${result.triggered.level}-${Date.now()}`,
       ticker: selectedTicker,
       level: result.triggered.level,
       drawdownPercent: Number(summary.drawdown || 0),
@@ -125,7 +130,7 @@ export function AlertsScreen({ summaries }: AlertsScreenProps) {
 
     const timeout = window.setTimeout(() => setAlertRules(loadAlertRules()), 0);
     return () => window.clearTimeout(timeout);
-  }, [selectedRule, selectedTicker, summary]);
+  }, [nearHighPercent, selectedRule, selectedTicker, summary]);
 
   function persistRules(nextRules: AlertRule[]) {
     const safeRules = Array.isArray(nextRules) ? nextRules : [];
@@ -155,38 +160,38 @@ export function AlertsScreen({ summaries }: AlertsScreenProps) {
   }
 
   function handleAddDrawdownLevel() {
-    const result = addAlertLevel(drawdownLevels, drawdownInput);
+    const result = addDrawdownLevelFromPositiveInput(drawdownLevels, drawdownInput);
 
     if (result.error) {
       setMessage(result.error);
       return;
     }
 
-    updateSelectedRule({ ...selectedRule, levels: result.levels });
+    updateSelectedRule({ ...selectedRule, drawdownLevels: result.levels });
     setDrawdownInput("");
     setMessage("하락 알림 기준이 추가되었습니다.");
   }
 
-  function handleAddHighLevel() {
-    const result = addHighAlertLevel(highLevels, highInput);
+  function handleAddNearHighLevel() {
+    const result = addNearHighLevelFromInput(nearHighLevels, nearHighInput);
 
     if (result.error) {
       setMessage(result.error);
       return;
     }
 
-    updateSelectedRule({ ...selectedRule, highLevels: result.levels });
-    setHighInput("");
+    updateSelectedRule({ ...selectedRule, nearHighLevels: result.levels });
+    setNearHighInput("");
     setMessage("고점 알림 기준이 추가되었습니다.");
   }
 
   function handleRemoveDrawdownLevel(level: number) {
-    updateSelectedRule({ ...selectedRule, levels: drawdownLevels.filter((item) => item !== level) });
+    updateSelectedRule({ ...selectedRule, drawdownLevels: drawdownLevels.filter((item) => item !== level) });
     setMessage("하락 알림 기준이 삭제되었습니다.");
   }
 
-  function handleRemoveHighLevel(level: number) {
-    updateSelectedRule({ ...selectedRule, highLevels: highLevels.filter((item) => item !== level) });
+  function handleRemoveNearHighLevel(level: number) {
+    updateSelectedRule({ ...selectedRule, nearHighLevels: nearHighLevels.filter((item) => item !== level) });
     setMessage("고점 알림 기준이 삭제되었습니다.");
   }
 
@@ -224,7 +229,7 @@ export function AlertsScreen({ summaries }: AlertsScreenProps) {
               onChange={(event) => {
                 setSelectedTicker(event.target.value);
                 setDrawdownInput("");
-                setHighInput("");
+                setNearHighInput("");
                 setMessage("");
               }}
               className="h-12 min-h-12 w-full rounded-xl border border-slate-600 bg-[#0f172a] px-3 text-base font-bold text-white outline-none"
@@ -267,35 +272,37 @@ export function AlertsScreen({ summaries }: AlertsScreenProps) {
               </div>
               <div className="min-w-0 rounded-xl bg-red-500/10 p-3">
                 <div className="text-xs text-red-200/80">남은 거리</div>
-                <div className="mt-1 text-sm font-black text-red-200">{formatPercent(highDistancePercent)}</div>
+                <div className="mt-1 text-sm font-black text-red-200">{formatPercent(nearHighPercent)}</div>
               </div>
             </div>
           </div>
 
           <AlertLevelEditor
             title="하락 알림"
-            description="전고점 대비 하락률 기준, 음수만 입력"
+            description="전고점 대비 몇 % 하락하면 알려드릴게요."
             levels={drawdownLevels}
             inputValue={drawdownInput}
-            placeholder="-12"
+            placeholder="10"
             disabled={drawdownLevels.length >= 5}
+            mode="drawdown"
             onInputChange={setDrawdownInput}
             onAdd={handleAddDrawdownLevel}
             onRemove={handleRemoveDrawdownLevel}
-            renderLevel={(level) => `전고점 대비 ${level}%`}
+            renderLevel={(level) => `전고점 대비 ${level}% 하락 시 알림`}
           />
 
           <AlertLevelEditor
             title="고점 알림"
-            description="전고점까지 남은 거리 기준, 0 이상 20 이하"
-            levels={highLevels}
-            inputValue={highInput}
+            description="전고점에 가까워지거나 돌파하면 알려드릴게요."
+            levels={nearHighLevels}
+            inputValue={nearHighInput}
             placeholder="3"
-            disabled={highLevels.length >= 5}
-            onInputChange={setHighInput}
-            onAdd={handleAddHighLevel}
-            onRemove={handleRemoveHighLevel}
-            renderLevel={(level) => `전고점까지 ${level}% 남음`}
+            disabled={nearHighLevels.length >= 5}
+            mode="nearHigh"
+            onInputChange={setNearHighInput}
+            onAdd={handleAddNearHighLevel}
+            onRemove={handleRemoveNearHighLevel}
+            renderLevel={(level) => (level === 0 ? "전고점 도달/돌파 시 알림" : `전고점 ${level}% 이내 접근 시 알림`)}
           />
 
           <Button type="button" onClick={handleSave} className="h-12 min-h-12 rounded-xl bg-blue-500 text-base font-bold text-white">
@@ -314,6 +321,7 @@ function AlertLevelEditor({
   inputValue,
   placeholder,
   disabled,
+  mode,
   onInputChange,
   onAdd,
   onRemove,
@@ -325,6 +333,7 @@ function AlertLevelEditor({
   inputValue: string;
   placeholder: string;
   disabled: boolean;
+  mode: "drawdown" | "nearHigh";
   onInputChange: (value: string) => void;
   onAdd: () => void;
   onRemove: (level: number) => void;
@@ -355,7 +364,20 @@ function AlertLevelEditor({
         )}
       </div>
 
-      <div className="mt-3 grid grid-cols-[1fr_auto] gap-2">
+      <div className="mt-3 grid grid-cols-[auto_auto_minmax(0,1fr)_auto_auto] items-center gap-2">
+        <select className="h-12 rounded-xl border border-slate-600 bg-[#0f172a] px-2 text-xs font-bold text-white outline-none">
+          <option>{mode === "drawdown" ? "전고점 대비" : "전고점까지"}</option>
+        </select>
+        <select className="h-12 rounded-xl border border-slate-600 bg-[#0f172a] px-2 text-xs font-bold text-white outline-none">
+          {mode === "drawdown" ? (
+            <option>하락</option>
+          ) : (
+            <>
+              <option>접근</option>
+              <option>돌파</option>
+            </>
+          )}
+        </select>
         <Input
           type="tel"
           inputMode="decimal"
@@ -364,7 +386,8 @@ function AlertLevelEditor({
           placeholder={placeholder}
           className="h-12 min-h-12 rounded-xl border-slate-600 bg-[#0f172a] text-base font-bold text-white"
         />
-        <Button type="button" onClick={onAdd} disabled={disabled} className="h-12 min-h-12 rounded-xl bg-blue-500 px-4 font-bold text-white disabled:bg-slate-700">
+        <span className="text-xs font-bold text-slate-400">{mode === "drawdown" ? "%" : "% 이내"}</span>
+        <Button type="button" onClick={onAdd} disabled={disabled} className="h-12 min-h-12 rounded-xl bg-blue-500 px-3 font-bold text-white disabled:bg-slate-700">
           추가
         </Button>
       </div>

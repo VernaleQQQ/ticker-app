@@ -79,20 +79,25 @@ export type BrokerTaxProfile = {
 };
 
 export type TargetType = "core" | "watch" | "leveraged";
+export type MarketRegion = "US" | "KR" | "JP" | "CN" | "HK" | "EU" | "CRYPTO";
 
 export type WatchlistItem = {
   ticker: string;
   displayName: string;
   enabled: boolean;
   targetType: TargetType;
+  market: MarketRegion;
 };
 
 export type AlertRule = {
   ticker: string;
   enabled: boolean;
-  levels: number[];
-  highLevels?: number[];
-  lastTriggered?: Record<string, string>;
+  drawdownLevels: number[];
+  nearHighLevels: number[];
+  lastTriggered?: {
+    drawdown?: Record<string, string>;
+    nearHigh?: Record<string, string>;
+  };
 };
 
 export type AlertLog = {
